@@ -251,9 +251,7 @@ describe("migrations with non-quoted identifiers", () => {
         }).migrateToLatest();
 
         expect(result.error).toEqual(
-            new Error(
-                'Migration lock table "migrations_lock" must be uppercase with `useNonQuotedIdentifiers`, e.g. "MIGRATIONS_LOCK". Use uppercase for `migrationTableName` too.',
-            ),
+            new Error('Migration lock table "migrations_lock" must be uppercase with `useNonQuotedIdentifiers`.'),
         );
         expect(result.results).toBeUndefined();
     });
@@ -290,10 +288,6 @@ describe("migration lock", () => {
 
         const result = await createMigrator(db).migrateToLatest();
 
-        expect(result.error).toEqual(
-            new Error(
-                "Migrations need EXECUTE on DBMS_LOCK for the migration lock. Ask a DBA to run `grant execute on sys.dbms_lock to <user>`.",
-            ),
-        );
+        expect(result.error).toEqual(new Error("Migrations need EXECUTE on DBMS_LOCK for the migration lock."));
     });
 });
