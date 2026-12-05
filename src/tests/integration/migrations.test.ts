@@ -2,8 +2,7 @@ import { Kysely, sql } from "kysely";
 import { Migration, MigrationProvider, Migrator, MigratorProps, NO_MIGRATIONS } from "kysely/migration";
 import oracledb from "oracledb";
 import { describe, expect, it, TestContext } from "vitest";
-import { OracleDialect } from "../../dialect/dialect";
-import { CompilerOptions } from "../../dialect/query-compiler";
+import { OracleDialect, OracleDialectConfig } from "../../dialect/dialect";
 
 const createProvider = (migrations: Record<string, Migration>): MigrationProvider => ({
     getMigrations: async () => migrations,
@@ -40,12 +39,12 @@ const migrations: Record<string, Migration> = {
     },
 };
 
-const createDb = (context: TestContext, compilerOptions: CompilerOptions, autoCommit = true) =>
+const createDb = (context: TestContext, autoCommit = true, config: Partial<OracleDialectConfig> = {}) =>
     new Kysely<any>({
         dialect: new OracleDialect({
             pool: context.getPool(),
-            compilerOptions,
             executeOptions: autoCommit ? { autoCommit: true } : undefined,
+            ...config,
         }),
     });
 
@@ -66,12 +65,9 @@ const withSys = async <T>(callback: (connection: oracledb.Connection) => Promise
     }
 };
 
-describe.each([
-    { mode: "quoted identifiers", compilerOptions: {} },
-    { mode: "non-quoted identifiers", compilerOptions: { useNonQuotedIdentifiers: true } },
-])("migrations with $mode", ({ compilerOptions }) => {
+describe("migrations", () => {
     it("should migrate to latest and do nothing on a re-run", async (context) => {
-        const db = createDb(context, compilerOptions);
+        const db = createDb(context);
 
         const first = await createMigrator(db).migrateToLatest();
 
@@ -97,27 +93,34 @@ describe.each([
     });
 
     it("should leave the migration tables out of introspection", async (context) => {
-        const db = createDb(context, compilerOptions);
-        const introspected = new Kysely<any>({
-            dialect: new OracleDialect({
-                pool: context.getPool(),
-                compilerOptions,
-                introspectorOptions: { schemas: [context.testId] },
-            }),
-        });
+        const db = createDb(context, true, { introspectorOptions: { schemas: [context.testId] } });
 
         await createMigrator(db).migrateToLatest();
 
-        const tables = await introspected.introspection.getTables();
-        const names = tables.map((table) => table.name.toLowerCase());
+        const names = (await db.introspection.getTables()).map((table) => table.name);
 
         expect(names).not.toContain("kysely_migration");
         expect(names).not.toContain("kysely_migration_lock");
         expect(names).toContain("users");
     });
 
+    it("should leave uppercase migration tables out of introspection", async (context) => {
+        const db = createDb(context, true, { introspectorOptions: { schemas: [context.testId] } });
+
+        await createMigrator(db, {
+            migrationTableName: "KYSELY_MIGRATION",
+            migrationLockTableName: "KYSELY_MIGRATION_LOCK",
+        }).migrateToLatest();
+
+        const names = (await db.introspection.getTables()).map((table) => table.name);
+
+        expect(names).not.toContain("KYSELY_MIGRATION");
+        expect(names).not.toContain("KYSELY_MIGRATION_LOCK");
+        expect(names).toContain("users");
+    });
+
     it("should migrate down and to no migrations", async (context) => {
-        const db = createDb(context, compilerOptions);
+        const db = createDb(context);
 
         await createMigrator(db).migrateToLatest();
 
@@ -140,8 +143,8 @@ describe.each([
     });
 
     it("should commit migrations without autoCommit", async (context) => {
-        const db = createDb(context, compilerOptions, false);
-        const check = createDb(context, compilerOptions);
+        const db = createDb(context, false);
+        const check = createDb(context);
 
         const result = await createMigrator(db).migrateToLatest();
 
@@ -154,11 +157,10 @@ describe.each([
     });
 
     it("should release the lock when a migration fails", async (context) => {
-        const failing = createDb(context, compilerOptions);
+        const failing = createDb(context);
         const other = new Kysely<any>({
             dialect: new OracleDialect({
                 pool: await context.createPool(),
-                compilerOptions,
                 executeOptions: { autoCommit: true },
             }),
         });
@@ -211,7 +213,7 @@ describe.each([
             ]),
         );
 
-        const dbs = await Promise.all([createDb(context, compilerOptions), createDb(context, compilerOptions)]);
+        const dbs = await Promise.all([createDb(context), createDb(context)]);
 
         const results = await Promise.all(
             dbs.map((db) => new Migrator({ db, provider: createProvider(slowMigrations) }).migrateToLatest()),
@@ -226,10 +228,13 @@ describe.each([
     }, 30_000);
 });
 
-describe("migrations with non-quoted identifiers", () => {
-    it("should migrate with uppercase custom table names", async (context) => {
-        const db = createDb(context, { useNonQuotedIdentifiers: true });
-        const props = { migrationTableName: "MIGRATIONS", migrationLockTableName: "MIGRATIONS_LOCK" };
+describe.each([
+    { names: "uppercase", migrationTableName: "KYSELY_MIGRATION", migrationLockTableName: "KYSELY_MIGRATION_LOCK" },
+    { names: "mixed-case", migrationTableName: "MigrationsTable", migrationLockTableName: "MigrationsLock" },
+])("migrations with $names custom table names", ({ migrationTableName, migrationLockTableName }) => {
+    it("should store the names as written and report the migrations as executed", async (context) => {
+        const db = createDb(context);
+        const props = { migrationTableName, migrationLockTableName };
 
         const first = await createMigrator(db, props).migrateToLatest();
 
@@ -240,21 +245,100 @@ describe("migrations with non-quoted identifiers", () => {
 
         expect(second.error).toBeUndefined();
         expect(second.results).toEqual([]);
-    });
 
-    it("should throw for a lowercase custom lock table name", async (context) => {
-        const db = createDb(context, { useNonQuotedIdentifiers: true });
+        const executed = await createMigrator(db, props).getMigrations();
 
-        const result = await createMigrator(db, {
-            migrationTableName: "MIGRATIONS",
-            migrationLockTableName: "migrations_lock",
-        }).migrateToLatest();
+        expect(executed.every((migration) => migration.executedAt instanceof Date)).toBe(true);
 
-        expect(result.error).toEqual(
-            new Error('Migration lock table "migrations_lock" must be uppercase with `useNonQuotedIdentifiers`.'),
+        const tables = await sql<{ TABLE_NAME: string }>`
+            select table_name from user_tables where table_name in (${migrationTableName}, ${migrationLockTableName})
+        `.execute(db);
+
+        expect(tables.rows.map((row) => row.TABLE_NAME).sort()).toEqual(
+            [migrationLockTableName, migrationTableName].sort(),
         );
-        expect(result.results).toBeUndefined();
     });
+});
+
+describe.each([
+    { filter: "tables", introspectorOptions: { tables: ["ITEMS"] } },
+    { filter: "type", introspectorOptions: { type: "views" as const } },
+])("migrations with an introspector $filter filter", ({ introspectorOptions }) => {
+    it("should still find the migration tables", async (context) => {
+        const db = createDb(context, true, { introspectorOptions });
+
+        const first = await createMigrator(db).migrateToLatest();
+        const second = await createMigrator(db).migrateToLatest();
+
+        expect(first.error).toBeUndefined();
+        expect(second.error).toBeUndefined();
+        expect(second.results).toEqual([]);
+
+        const executed = await createMigrator(db).getMigrations();
+
+        expect(executed.every((migration) => migration.executedAt instanceof Date)).toBe(true);
+    });
+});
+
+describe("migrations with non-quoted identifiers", () => {
+    it("should fail with an error on every run", async (context) => {
+        const db = createDb(context, true, { compilerOptions: { useNonQuotedIdentifiers: true } });
+
+        // Run twice to check initial migration and re-run both fail with the same error.
+        for (let run = 0; run < 2; run++) {
+            const result = await createMigrator(db).migrateToLatest();
+
+            expect(result.error).toEqual(
+                new Error(
+                    "Migrations need quoted identifiers. Give the Migrator a Kysely instance without `useNonQuotedIdentifiers`.",
+                ),
+            );
+            expect(result.results).toBeUndefined();
+        }
+
+        const users = await sql`select table_name from user_tables where table_name = 'USERS'`.execute(db);
+
+        expect(users.rows).toEqual([]);
+    });
+});
+
+describe("migration lock release", () => {
+    it("should release the lock when the commit fails", async (context) => {
+        const db = createDb(context, false);
+        const other = new Kysely<any>({
+            dialect: new OracleDialect({
+                pool: await context.createPool(),
+                executeOptions: { autoCommit: true },
+            }),
+        });
+
+        try {
+            const failed = await new Migrator({
+                db,
+                provider: createProvider({
+                    "001_deferred_check": {
+                        up: async (db) => {
+                            await sql`create table deferred_check (id integer constraint deferred_check_positive check (id > 0) deferrable initially deferred)`.execute(
+                                db,
+                            );
+                            await sql`insert into deferred_check (id) values (-1)`.execute(db);
+                        },
+                    },
+                }),
+            }).migrateToLatest();
+
+            expect(failed.error).toBeDefined();
+
+            // A different pool means a different session, which would wait an hour for the lock if it had
+            // been left held. Kysely acquires the lock before checking for migrations, even with no provider.
+            const result = await new Migrator({ db: other, provider: createProvider({}) }).migrateToLatest();
+
+            expect(result.error).toBeUndefined();
+            expect(result.results).toEqual([]);
+        } finally {
+            await other.destroy();
+        }
+    }, 30_000);
 });
 
 describe("migrations with a migration table schema", () => {
@@ -284,7 +368,7 @@ describe("migration lock", () => {
     it("should explain a missing grant on DBMS_LOCK", async (context) => {
         await withSys((connection) => connection.execute(`revoke execute on sys.dbms_lock from ${context.testId}`));
 
-        const db = createDb(context, {});
+        const db = createDb(context);
 
         const result = await createMigrator(db).migrateToLatest();
 
