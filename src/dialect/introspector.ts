@@ -85,6 +85,7 @@ export class OracleIntrospector implements DatabaseIntrospector {
                 "tables.TABLE_NAME as tableName",
                 eb.val("table").$castTo<"table" | "view">().as("tableType"),
                 "columns.COLUMN_NAME as columnName",
+                "columns.COLUMN_ID as columnId",
                 "columns.DATA_TYPE as dataType",
                 "columns.DATA_LENGTH as dataLength",
                 "columns.DATA_PRECISION as dataPrecision",
@@ -107,6 +108,7 @@ export class OracleIntrospector implements DatabaseIntrospector {
                 "views.VIEW_NAME as tableName",
                 eb.val("view").$castTo<"table" | "view">().as("tableType"),
                 "columns.COLUMN_NAME as columnName",
+                "columns.COLUMN_ID as columnId",
                 "columns.DATA_TYPE as dataType",
                 "columns.DATA_LENGTH as dataLength",
                 "columns.DATA_PRECISION as dataPrecision",
@@ -128,6 +130,11 @@ export class OracleIntrospector implements DatabaseIntrospector {
         };
 
         const columns = await pickQuery().execute();
+
+        columns.sort(
+            (a, b) =>
+                a.schema.localeCompare(b.schema) || a.tableName.localeCompare(b.tableName) || a.columnId - b.columnId,
+        );
 
         const tablesMap = new Map<string, OracleTableMetadata>();
 
@@ -180,6 +187,7 @@ interface IntropsectorDB {
         OWNER: string;
         TABLE_NAME: string;
         COLUMN_NAME: string;
+        COLUMN_ID: number;
         DATA_TYPE: string;
         DATA_LENGTH: number | null;
         DATA_PRECISION: number | null;
