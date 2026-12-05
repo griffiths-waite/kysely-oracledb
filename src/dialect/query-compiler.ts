@@ -3,6 +3,8 @@ import {
     AliasNode,
     AlterColumnNode,
     CompiledQuery,
+    createQueryId,
+    CreateTableNode,
     DefaultQueryCompiler,
     DropColumnNode,
     DropConstraintNode,
@@ -93,6 +95,31 @@ export class OracleQueryCompiler extends DefaultQueryCompiler {
         this.append("fetch first ");
         this.visitNode(node.rowCount);
         this.append(` rows ${node.modifier}`);
+    }
+
+    /**
+     * Native `if not exists` needs Oracle 23ai. This compiles to a block that ignores ORA-00955 (name
+     * already used), so it works on every version, including for the tables Kysely's migrator creates.
+     */
+    protected override visitCreateTable(node: CreateTableNode): void {
+        if (!node.ifNotExists) {
+            super.visitCreateTable(node);
+            return;
+        }
+
+        const inner = new OracleQueryCompiler({
+            useNonQuotedIdentifiers: this.#useNonQuotedIdentifiers,
+        }).compileQuery({ ...node, ifNotExists: undefined }, createQueryId());
+
+        if (inner.parameters.length > 0) {
+            throw new Error("Create table with `if not exists` doesn't support parameters in Oracle.");
+        }
+
+        const sql = inner.sql.replace(/'/g, "''");
+
+        this.append(
+            `begin execute immediate '${sql}'; exception when others then if sqlcode != -955 then raise; end if; end;`,
+        );
     }
 
     protected override visitAddColumn(node: AddColumnNode): void {

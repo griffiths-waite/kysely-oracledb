@@ -241,3 +241,48 @@ describe("withReturning types", () => {
             .$call(withReturning({ ID: oracledb.NUMBER }));
     });
 });
+
+describe.each([
+    {
+        mode: "quoted identifiers",
+        compilerOptions: undefined,
+        inner: `create table "items" ("id" integer, "code" varchar(10) default 'A')`,
+        wrapped: `begin execute immediate 'create table "items" ("id" integer, "code" varchar(10) default ''A'')'; exception when others then if sqlcode != -955 then raise; end if; end;`,
+    },
+    {
+        mode: "non-quoted identifiers",
+        compilerOptions: { useNonQuotedIdentifiers: true },
+        inner: `create table items (id integer, code varchar(10) default 'A')`,
+        wrapped: `begin execute immediate 'create table items (id integer, code varchar(10) default ''A'')'; exception when others then if sqlcode != -955 then raise; end if; end;`,
+    },
+])("create table if not exists with $mode", ({ compilerOptions, inner, wrapped }) => {
+    const createTable = () =>
+        createDb(compilerOptions)
+            .schema.createTable("items")
+            .addColumn("id", "integer")
+            .addColumn("code", "varchar(10)", (col) => col.defaultTo("A"));
+
+    it("should wrap the plain create table in a PL/SQL block", () => {
+        expect(createTable().compile().sql).toBe(inner);
+        expect(createTable().ifNotExists().compile().sql).toBe(wrapped);
+    });
+
+    it("should leave create table without if not exists unchanged", () => {
+        const query = createTable().compile();
+
+        expect(query.sql).toBe(inner);
+        expect(query.sql).not.toContain("execute immediate");
+    });
+});
+
+describe("create table if not exists with parameters", () => {
+    it("should throw", () => {
+        expect(() =>
+            createDb()
+                .schema.createTable("items")
+                .addColumn("id", "integer", (col) => col.defaultTo(sql`${1}`))
+                .ifNotExists()
+                .compile(),
+        ).toThrow("Create table with `if not exists` doesn't support parameters in Oracle.");
+    });
+});

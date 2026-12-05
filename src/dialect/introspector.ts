@@ -4,9 +4,12 @@ import {
     DatabaseMetadataOptions,
     Kysely,
     SchemaMetadata,
+    sql,
     TableMetadata,
 } from "kysely";
 import { DEFAULT_MIGRATION_LOCK_TABLE, DEFAULT_MIGRATION_TABLE } from "kysely/migration";
+
+const INTERNAL_TABLES = [DEFAULT_MIGRATION_TABLE, DEFAULT_MIGRATION_LOCK_TABLE];
 
 export interface IntrospectorOptions {
     /**
@@ -56,8 +59,12 @@ export class OracleIntrospector implements DatabaseIntrospector {
 
     async getTables(options?: DatabaseMetadataOptions): Promise<OracleTableMetadata[]> {
         const schemaFilter = this.#options.schemas ?? [];
-        const tableFilter = this.#options.tables ?? [];
-        const typeFilter = this.#options.type;
+        const tableFilter = options?.withInternalKyselyTables ? [] : (this.#options.tables ?? []);
+        const typeFilter = options?.withInternalKyselyTables ? undefined : this.#options.type;
+
+        // Prevent the migrator from finding migration tables in other schemas when no `migrationTableSchema` is given.
+        const currentSchemaOnly = !!options?.withInternalKyselyTables && schemaFilter.length === 0;
+        const currentSchema = sql<string>`sys_context('USERENV', 'CURRENT_SCHEMA')`;
 
         const tablesQuery = this.#db
             .selectFrom("ALL_TABLES as tables")
@@ -65,17 +72,20 @@ export class OracleIntrospector implements DatabaseIntrospector {
                 join.onRef("columns.TABLE_NAME", "=", "tables.TABLE_NAME").onRef("columns.OWNER", "=", "tables.OWNER"),
             )
             .$if(schemaFilter.length > 0, (qb) => qb.where("tables.OWNER", "in", schemaFilter))
+            .$if(currentSchemaOnly, (qb) => qb.where("tables.OWNER", "=", currentSchema))
             .$if(tableFilter.length > 0, (qb) => qb.where("tables.TABLE_NAME", "in", tableFilter))
             .$if(!options?.withInternalKyselyTables, (qb) =>
-                qb
-                    .where("tables.TABLE_NAME", "!=", DEFAULT_MIGRATION_TABLE)
-                    .where("tables.TABLE_NAME", "!=", DEFAULT_MIGRATION_LOCK_TABLE),
+                qb.where("tables.TABLE_NAME", "not in", [
+                    ...INTERNAL_TABLES,
+                    ...INTERNAL_TABLES.map((table) => table.toUpperCase()),
+                ]),
             )
             .select((eb) => [
                 "tables.OWNER as schema",
                 "tables.TABLE_NAME as tableName",
                 eb.val("table").$castTo<"table" | "view">().as("tableType"),
                 "columns.COLUMN_NAME as columnName",
+                "columns.COLUMN_ID as columnId",
                 "columns.DATA_TYPE as dataType",
                 "columns.DATA_LENGTH as dataLength",
                 "columns.DATA_PRECISION as dataPrecision",
@@ -91,12 +101,14 @@ export class OracleIntrospector implements DatabaseIntrospector {
                 join.onRef("columns.TABLE_NAME", "=", "views.VIEW_NAME").onRef("columns.OWNER", "=", "views.OWNER"),
             )
             .$if(schemaFilter.length > 0, (qb) => qb.where("views.OWNER", "in", schemaFilter))
+            .$if(currentSchemaOnly, (qb) => qb.where("views.OWNER", "=", currentSchema))
             .$if(tableFilter.length > 0, (qb) => qb.where("views.VIEW_NAME", "in", tableFilter))
             .select((eb) => [
                 "views.OWNER as schema",
                 "views.VIEW_NAME as tableName",
                 eb.val("view").$castTo<"table" | "view">().as("tableType"),
                 "columns.COLUMN_NAME as columnName",
+                "columns.COLUMN_ID as columnId",
                 "columns.DATA_TYPE as dataType",
                 "columns.DATA_LENGTH as dataLength",
                 "columns.DATA_PRECISION as dataPrecision",
@@ -118,6 +130,11 @@ export class OracleIntrospector implements DatabaseIntrospector {
         };
 
         const columns = await pickQuery().execute();
+
+        columns.sort(
+            (a, b) =>
+                a.schema.localeCompare(b.schema) || a.tableName.localeCompare(b.tableName) || a.columnId - b.columnId,
+        );
 
         const tablesMap = new Map<string, OracleTableMetadata>();
 
@@ -170,6 +187,7 @@ interface IntropsectorDB {
         OWNER: string;
         TABLE_NAME: string;
         COLUMN_NAME: string;
+        COLUMN_ID: number;
         DATA_TYPE: string;
         DATA_LENGTH: number | null;
         DATA_PRECISION: number | null;

@@ -101,9 +101,41 @@ const dialect = new OracleDialect({
 
 Kysely compiler options. Currently the only option available is `useNonQuotedIdentifiers` which controls how the compiled SQL represents the names of objects. Queries use quoted identifiers by default.
 
+Kysely's `Migrator` doesn't support `useNonQuotedIdentifiers`, see [Migrations](#migrations).
+
 ### `introspectorOptions`
 
 Kysely allows you to extract table, view, and schema metadata using the `Introspector` class. The Oracle dialect accepts additional introspection options to filter this metadata.
+
+## Migrations
+
+Kysely's `Migrator` works with the Oracle dialect:
+
+```typescript
+import { FileMigrationProvider, Migrator } from "kysely/migration";
+
+const migrator = new Migrator({
+    db,
+    provider: new FileMigrationProvider({ fs, path, migrationFolder }),
+});
+
+const { error, results } = await migrator.migrateToLatest();
+```
+
+The migrator takes a lock so that concurrent runs don't apply the same migration twice. The lock uses `DBMS_LOCK`, so the user running migrations needs to be granted access:
+
+```sql
+grant execute on sys.dbms_lock to <user>;
+```
+
+The lock is held by the database session, so it is released if the process dies. It's scoped to the schema and the migration lock table, so migrations in separate schemas don't wait for each other. Oracle 12.2 or later is required.
+
+Things to be aware of:
+
+- The migrator needs quoted identifiers, the default, because it compares the names of its tables and columns with the names Oracle stores. If your app uses `useNonQuotedIdentifiers` or a plugin that renames identifiers, such as `CamelCasePlugin` with `upperCase`, give the migrator its own Kysely instance without them.
+- Oracle commits on every DDL statement, so migrations don't run in a transaction. If a migration fails part way, the statements before the failure stay applied.
+- The migrator commits when it finishes, whether or not a migration failed, so migrations are saved even without the `autoCommit` execute option. As with `autoCommit`, a failed migration keeps the changes it made before the error.
+- The migrator looks for its tables in the session's current schema. To keep them in another schema, set `migrationTableSchema` to the uppercase user name and include it in `introspectorOptions.schemas`.
 
 ## Extending Kysely
 
