@@ -101,7 +101,7 @@ const dialect = new OracleDialect({
 
 Kysely compiler options. Currently the only option available is `useNonQuotedIdentifiers` which controls how the compiled SQL represents the names of objects. Queries use quoted identifiers by default.
 
-Oracle returns the names of unquoted columns in uppercase. With `useNonQuotedIdentifiers`, a lowercase column selected without an alias gets a quoted alias with the name as written, so `select("name")` compiles to `select name "name"` and returns `{ name }`. Uppercase columns, `selectAll()`, and selections in `create view` and `create table ... as` are left as they are.
+Kysely's `Migrator` doesn't support `useNonQuotedIdentifiers`, see [Migrations](#migrations).
 
 ### `introspectorOptions`
 
@@ -132,9 +132,9 @@ The lock is held by the database session, so it is released if the process dies.
 
 Things to be aware of:
 
+- The migrator needs quoted identifiers, the default, because it compares the names of its tables and columns with the names Oracle stores. If your app uses `useNonQuotedIdentifiers` or a plugin that renames identifiers, such as `CamelCasePlugin` with `upperCase`, give the migrator its own Kysely instance without them.
 - Oracle commits on every DDL statement, so migrations don't run in a transaction. If a migration fails part way, the statements before the failure stay applied.
-- The migrator commits when it finishes, so migrations are saved even without the `autoCommit` execute option.
-- With `useNonQuotedIdentifiers`, Kysely's default table names work as they are. Custom `migrationTableName` and `migrationLockTableName` values must be uppercase.
+- The migrator commits when it finishes, whether or not a migration failed, so migrations are saved even without the `autoCommit` execute option. As with `autoCommit`, a failed migration keeps the changes it made before the error.
 - The migrator looks for its tables in the session's current schema. To keep them in another schema, set `migrationTableSchema` to the uppercase user name and include it in `introspectorOptions.schemas`.
 
 ## Extending Kysely
