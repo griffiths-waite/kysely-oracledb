@@ -8,7 +8,6 @@ import {
     TableMetadata,
 } from "kysely";
 import { DEFAULT_MIGRATION_LOCK_TABLE, DEFAULT_MIGRATION_TABLE } from "kysely/migration";
-import { CompilerOptions } from "./query-compiler.js";
 
 const INTERNAL_TABLES = [DEFAULT_MIGRATION_TABLE, DEFAULT_MIGRATION_LOCK_TABLE];
 
@@ -40,12 +39,10 @@ export interface OracleTableMetadata extends TableMetadata {
 export class OracleIntrospector implements DatabaseIntrospector {
     readonly #db: Kysely<IntropsectorDB>;
     readonly #options: IntrospectorOptions;
-    readonly #useNonQuotedIdentifiers: boolean;
 
-    constructor(db: Kysely<any>, options: IntrospectorOptions = {}, compilerOptions?: CompilerOptions) {
+    constructor(db: Kysely<any>, options: IntrospectorOptions = {}) {
         this.#db = db;
         this.#options = options;
-        this.#useNonQuotedIdentifiers = compilerOptions?.useNonQuotedIdentifiers ?? false;
     }
 
     async getSchemas(): Promise<SchemaMetadata[]> {
@@ -62,8 +59,8 @@ export class OracleIntrospector implements DatabaseIntrospector {
 
     async getTables(options?: DatabaseMetadataOptions): Promise<OracleTableMetadata[]> {
         const schemaFilter = this.#options.schemas ?? [];
-        const tableFilter = this.#options.tables ?? [];
-        const typeFilter = this.#options.type;
+        const tableFilter = options?.withInternalKyselyTables ? [] : (this.#options.tables ?? []);
+        const typeFilter = options?.withInternalKyselyTables ? undefined : this.#options.type;
 
         // Prevent the migrator from finding migration tables in other schemas when no `migrationTableSchema` is given.
         const currentSchemaOnly = !!options?.withInternalKyselyTables && schemaFilter.length === 0;
@@ -140,7 +137,7 @@ export class OracleIntrospector implements DatabaseIntrospector {
             if (!tablesMap.has(tableKey)) {
                 tablesMap.set(tableKey, {
                     schema: column.schema,
-                    name: this.#getTableName(column.tableName, options),
+                    name: column.tableName,
                     isView: column.tableType === "view",
                     isForeign: false,
                     columns: [],
@@ -164,18 +161,6 @@ export class OracleIntrospector implements DatabaseIntrospector {
         }
 
         return Array.from(tablesMap.values());
-    }
-
-    /**
-     * The migrator looks for its tables by Kysely's lowercase default names. Without quoted identifiers
-     * Oracle stores them in uppercase, so report them under the names the migrator refers to them by.
-     */
-    #getTableName(tableName: string, options?: DatabaseMetadataOptions) {
-        if (!this.#useNonQuotedIdentifiers || !options?.withInternalKyselyTables) {
-            return tableName;
-        }
-
-        return INTERNAL_TABLES.find((table) => table.toUpperCase() === tableName) ?? tableName;
     }
 }
 

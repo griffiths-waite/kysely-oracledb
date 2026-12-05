@@ -2,10 +2,9 @@ import {
     AddColumnNode,
     AliasNode,
     AlterColumnNode,
-    ColumnNode,
     CompiledQuery,
+    createQueryId,
     CreateTableNode,
-    CreateViewNode,
     DefaultQueryCompiler,
     DropColumnNode,
     DropConstraintNode,
@@ -55,7 +54,6 @@ export class OracleQueryCompiler extends DefaultQueryCompiler {
     #useNonQuotedIdentifiers: boolean;
     #returningBinds?: ReturningBinds;
     #returningColumns?: string[];
-    #isInCreate = false;
 
     constructor(compilerOptions?: CompilerOptions) {
         super();
@@ -83,50 +81,6 @@ export class OracleQueryCompiler extends DefaultQueryCompiler {
         }
     }
 
-    /**
-     * Oracle returns columns without an alias in uppercase. With non-quoted identifiers, a column selected
-     * as `name` gets the alias `"name"` so its key matches the name as written, e.g. for Kysely's migrator.
-     * Selections in `create view` and `create table ... as` keep no alias, so their columns stay uppercase.
-     */
-    protected override visitSelection(node: SelectionNode): void {
-        const selection = node.selection;
-
-        if (
-            !this.#useNonQuotedIdentifiers ||
-            this.#isInCreate ||
-            !ReferenceNode.is(selection) ||
-            !ColumnNode.is(selection.column)
-        ) {
-            return super.visitSelection(node);
-        }
-
-        const name = selection.column.column.name;
-
-        super.visitSelection(node);
-
-        if (name !== name.toUpperCase()) {
-            this.append(` "${name.replace(/"/g, '""')}"`);
-        }
-    }
-
-    protected override visitCreateView(node: CreateViewNode): void {
-        this.#isInCreate = true;
-        try {
-            super.visitCreateView(node);
-        } finally {
-            this.#isInCreate = false;
-        }
-    }
-
-    protected override visitCreateTable(node: CreateTableNode): void {
-        this.#isInCreate = true;
-        try {
-            super.visitCreateTable(node);
-        } finally {
-            this.#isInCreate = false;
-        }
-    }
-
     protected override getCurrentParameterPlaceholder(): string {
         return `:${this.numParameters}`;
     }
@@ -141,6 +95,31 @@ export class OracleQueryCompiler extends DefaultQueryCompiler {
         this.append("fetch first ");
         this.visitNode(node.rowCount);
         this.append(` rows ${node.modifier}`);
+    }
+
+    /**
+     * Native `if not exists` needs Oracle 23ai. This compiles to a block that ignores ORA-00955 (name
+     * already used), so it works on every version, including for the tables Kysely's migrator creates.
+     */
+    protected override visitCreateTable(node: CreateTableNode): void {
+        if (!node.ifNotExists) {
+            super.visitCreateTable(node);
+            return;
+        }
+
+        const inner = new OracleQueryCompiler({
+            useNonQuotedIdentifiers: this.#useNonQuotedIdentifiers,
+        }).compileQuery({ ...node, ifNotExists: undefined }, createQueryId());
+
+        if (inner.parameters.length > 0) {
+            throw new Error("Create table with `if not exists` doesn't support parameters in Oracle.");
+        }
+
+        const sql = inner.sql.replace(/'/g, "''");
+
+        this.append(
+            `begin execute immediate '${sql}'; exception when others then if sqlcode != -955 then raise; end if; end;`,
+        );
     }
 
     protected override visitAddColumn(node: AddColumnNode): void {

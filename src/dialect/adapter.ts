@@ -1,5 +1,4 @@
 import { DialectAdapterBase, Kysely, MigrationLockOptions, RawBuilder, sql } from "kysely";
-import { DEFAULT_MIGRATION_LOCK_TABLE } from "kysely/migration";
 import oracledb from "oracledb";
 import { OracleQueryResult } from "./connection.js";
 import { CompilerOptions } from "./query-compiler.js";
@@ -7,8 +6,11 @@ import { CompilerOptions } from "./query-compiler.js";
 const LOCK_TIMEOUT_SECONDS = 60 * 60;
 const STATUS_BIND = { dir: oracledb.BIND_OUT, type: oracledb.NUMBER };
 
-const getLockName = (schema: string | null, table: string) =>
-    sql`substr('kysely_migration_lock:' || nvl(${schema}, sys_context('USERENV', 'CURRENT_SCHEMA')) || '.' || ${table}, 1, 128)`;
+/**
+ * Names the lock after the schema and lock table, so separate schemas in one database don't block each other.
+ */
+const getLockName = ({ lockTableSchema, lockTable }: MigrationLockOptions) =>
+    sql`substr('kysely_migration_lock:' || nvl(${lockTableSchema ?? null}, sys_context('USERENV', 'CURRENT_SCHEMA')) || '.' || ${lockTable}, 1, 128)`;
 
 export class OracleAdapter extends DialectAdapterBase {
     #supportsReturning = true;
@@ -29,26 +31,22 @@ export class OracleAdapter extends DialectAdapterBase {
     }
 
     /**
-     * `if not exists` on `create table` needs Oracle 23ai. The migrator creates its tables without it and
-     * handles the "already exists" race itself, so turning it off keeps migrations working on older versions.
-     */
-    override get supportsCreateIfNotExists(): boolean {
-        return false;
-    }
-
-    /**
      * Takes a session-level `DBMS_LOCK` lock. Oracle commits on every DDL statement, which would release a
      * transaction lock, but a session lock survives commits and is freed by Oracle if the session ends.
      */
     async acquireMigrationLock(db: Kysely<any>, options: MigrationLockOptions): Promise<void> {
-        const { schema, table } = this.#getLockTarget(options);
+        if (this.#useNonQuotedIdentifiers) {
+            throw new Error(
+                "Migrations need quoted identifiers. Give the Migrator a Kysely instance without `useNonQuotedIdentifiers`.",
+            );
+        }
 
         const status = await this.#executeLockBlock(
             db,
             sql`declare
     l_handle varchar2(128);
 begin
-    dbms_lock.allocate_unique_autonomous(${getLockName(schema, table)}, l_handle);
+    dbms_lock.allocate_unique_autonomous(${getLockName(options)}, l_handle);
     ${STATUS_BIND} := dbms_lock.request(l_handle, dbms_lock.x_mode, ${LOCK_TIMEOUT_SECONDS}, false);
 end;`,
         );
@@ -67,19 +65,30 @@ end;`,
 
     /**
      * Commits before releasing the lock. Without `autoCommit`, closing the pooled connection would roll back
-     * the last migration's record and any rows a migration inserted.
+     * the last migration's record and any rows a migration inserted. The lock is released even when the
+     * commit fails, so a deferred constraint error doesn't leave it held until the timeout.
      */
     async releaseMigrationLock(db: Kysely<any>, options: MigrationLockOptions): Promise<void> {
-        const { schema, table } = this.#getLockTarget(options);
+        if (this.#useNonQuotedIdentifiers) {
+            return;
+        }
 
         const status = await this.#executeLockBlock(
             db,
             sql`declare
     l_handle varchar2(128);
+    l_status number;
 begin
-    commit;
-    dbms_lock.allocate_unique_autonomous(${getLockName(schema, table)}, l_handle);
-    ${STATUS_BIND} := dbms_lock.release(l_handle);
+    dbms_lock.allocate_unique_autonomous(${getLockName(options)}, l_handle);
+    begin
+        commit;
+    exception
+        when others then
+            l_status := dbms_lock.release(l_handle);
+            raise;
+    end;
+    l_status := dbms_lock.release(l_handle);
+    ${STATUS_BIND} := l_status;
 end;`,
         );
 
@@ -87,30 +96,6 @@ end;`,
         if (status !== 0 && status !== 4) {
             throw new Error(`Failed to release the migration lock (DBMS_LOCK.RELEASE returned ${status}).`);
         }
-    }
-
-    /**
-     * Names the lock after the schema and lock table as Oracle stores them, so separate schemas in one
-     * database don't block each other.
-     */
-    #getLockTarget(options: MigrationLockOptions) {
-        if (!this.#useNonQuotedIdentifiers) {
-            return { schema: options.lockTableSchema ?? null, table: options.lockTable };
-        }
-
-        if (
-            options.lockTable !== DEFAULT_MIGRATION_LOCK_TABLE &&
-            options.lockTable !== options.lockTable.toUpperCase()
-        ) {
-            throw new Error(
-                `Migration lock table "${options.lockTable}" must be uppercase with \`useNonQuotedIdentifiers\`.`,
-            );
-        }
-
-        return {
-            schema: options.lockTableSchema?.toUpperCase() ?? null,
-            table: options.lockTable.toUpperCase(),
-        };
     }
 
     async #executeLockBlock(db: Kysely<any>, block: RawBuilder<unknown>): Promise<number> {

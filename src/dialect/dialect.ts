@@ -48,7 +48,7 @@ export class OracleDialect implements Dialect {
     }
 
     createIntrospector(db: Kysely<any>): OracleIntrospector {
-        return new OracleIntrospector(db, this.#config.introspectorOptions, this.#config.compilerOptions);
+        return new OracleIntrospector(db, this.#config.introspectorOptions);
     }
 
     createQueryCompiler(): OracleQueryCompiler {
