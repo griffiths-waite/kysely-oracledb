@@ -246,21 +246,21 @@ describe.each([
     {
         mode: "quoted identifiers",
         compilerOptions: undefined,
-        inner: `create table "items" ("id" integer, "code" varchar(10))`,
-        wrapped: `begin execute immediate 'create table "items" ("id" integer, "code" varchar(10))'; exception when others then if sqlcode != -955 then raise; end if; end;`,
+        inner: `create table "items" ("id" integer, "code" varchar(10) default 'A')`,
+        wrapped: `begin execute immediate 'create table "items" ("id" integer, "code" varchar(10) default ''A'')'; exception when others then if sqlcode != -955 then raise; end if; end;`,
     },
     {
         mode: "non-quoted identifiers",
         compilerOptions: { useNonQuotedIdentifiers: true },
-        inner: `create table items (id integer, code varchar(10))`,
-        wrapped: `begin execute immediate 'create table items (id integer, code varchar(10))'; exception when others then if sqlcode != -955 then raise; end if; end;`,
+        inner: `create table items (id integer, code varchar(10) default 'A')`,
+        wrapped: `begin execute immediate 'create table items (id integer, code varchar(10) default ''A'')'; exception when others then if sqlcode != -955 then raise; end if; end;`,
     },
 ])("create table if not exists with $mode", ({ compilerOptions, inner, wrapped }) => {
     const createTable = () =>
         createDb(compilerOptions)
             .schema.createTable("items")
             .addColumn("id", "integer")
-            .addColumn("code", "varchar(10)");
+            .addColumn("code", "varchar(10)", (col) => col.defaultTo("A"));
 
     it("should wrap the plain create table in a PL/SQL block", () => {
         expect(createTable().compile().sql).toBe(inner);
