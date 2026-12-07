@@ -1,11 +1,9 @@
 import { createHash } from "crypto";
 import { ColumnMetadata, TableMetadata } from "kysely";
 import { NamingOptions, toFieldName, toTypeName } from "./naming.js";
-import { mapColumnType, TypeImport } from "./type-mapping.js";
+import { mapColumnType, TypeImport, TypeMappingOptions } from "./type-mapping.js";
 
-export interface RenderOptions extends NamingOptions {
-    intervalSupport: boolean;
-}
+export interface RenderOptions extends NamingOptions, TypeMappingOptions {}
 
 interface RenderedTable {
     text: string;
@@ -61,6 +59,55 @@ const renderTable = (table: TableMetadata, options: RenderOptions): RenderedTabl
     };
 };
 
+const generatedIdentifiers = (tables: TableMetadata[]): Map<string, string | null> => {
+    const identifiers = new Map<string, string | null>();
+
+    for (const { name } of tables) {
+        const typeName = toTypeName(name);
+
+        identifiers.set(`${typeName}Table`, name);
+        identifiers.set(typeName, name);
+        identifiers.set(`New${typeName}`, name);
+        identifiers.set(`${typeName}Update`, name);
+    }
+
+    identifiers.set("DB", null);
+
+    return identifiers;
+};
+
+const checkImportClashes = (imports: TypeImport[], generated: Map<string, string | null>): void => {
+    const modules = new Map<string, string>();
+
+    for (const { module, name } of imports) {
+        const importedFrom = modules.get(name);
+
+        if (importedFrom !== undefined && importedFrom !== module) {
+            throw new TypeError(
+                `Imported name "${name}" is declared in both "${importedFrom}" and "${module}"; names must not clash`,
+            );
+        }
+
+        modules.set(name, module);
+    }
+
+    for (const [name, module] of modules) {
+        if (!generated.has(name)) {
+            continue;
+        }
+
+        const table = generated.get(name);
+
+        if (table === null) {
+            throw new TypeError(`Imported name "${name}" from "${module}" clashes with the generated "DB" interface`);
+        }
+
+        throw new TypeError(
+            `Imported name "${name}" from "${module}" clashes with a generated type name for table "${table}"`,
+        );
+    }
+};
+
 const renderImports = (imports: TypeImport[]): string => {
     const modules = new Map<string, Set<string>>();
 
@@ -72,7 +119,7 @@ const renderImports = (imports: TypeImport[]): string => {
 
     return [...modules.entries()]
         .sort(([a], [b]) => a.localeCompare(b))
-        .map(([module, names]) => `import type { ${[...names].sort().join(", ")} } from "${module}";`)
+        .map(([module, names]) => `import type { ${[...names].sort().join(", ")} } from ${JSON.stringify(module)};`)
         .join("\n");
 };
 
@@ -81,8 +128,12 @@ const renderBody = (tables: TableMetadata[], options: RenderOptions): string => 
         .sort((a, b) => a.name.localeCompare(b.name))
         .map((table) => renderTable(table, options));
 
+    const imports = rendered.flatMap((table) => table.imports);
+
+    checkImportClashes(imports, generatedIdentifiers(tables));
+
     const sections = [
-        renderImports(rendered.flatMap((table) => table.imports)),
+        renderImports(imports),
         rendered.map((table) => table.text).join("\n\n"),
         renderInterface(
             "DB",

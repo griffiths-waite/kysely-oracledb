@@ -124,6 +124,110 @@ describe("parseCliArgs", () => {
         });
     });
 
+    describe("type overrides", () => {
+        let tmpDir: string;
+
+        const writeOverrides = (content: string): string => {
+            const file = path.join(tmpDir, "overrides.json");
+
+            fs.writeFileSync(file, content);
+
+            return file;
+        };
+
+        beforeEach(() => {
+            tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "kysely-oracledb-"));
+        });
+
+        afterEach(() => {
+            fs.rmSync(tmpDir, { recursive: true, force: true });
+        });
+
+        it("should load type overrides from a file", () => {
+            const overrides = {
+                NUMBER: { type: "Decimal", imports: [{ module: "decimal.js", name: "Decimal" }] },
+                CLOB: "string",
+            };
+
+            expect(
+                parseGenerate(["--type-overrides", writeOverrides(JSON.stringify(overrides))]).config.typeOverrides,
+            ).toEqual(overrides);
+        });
+
+        it("should load split insert and update types from a file", () => {
+            const overrides = {
+                CLOB: {
+                    type: "Lob",
+                    insertType: "string | Lob",
+                    updateType: "string | Lob",
+                    imports: [{ module: "oracledb", name: "Lob" }],
+                },
+            };
+
+            expect(
+                parseGenerate(["--type-overrides", writeOverrides(JSON.stringify(overrides))]).config.typeOverrides,
+            ).toEqual(overrides);
+        });
+
+        it("should not set type overrides when the flag is absent", () => {
+            expect(parseGenerate([]).config).not.toHaveProperty("typeOverrides");
+        });
+
+        it("should throw when the type overrides file can't be read", () => {
+            expect(() => parseGenerate(["--type-overrides", path.join(tmpDir, "missing.json")])).toThrow(
+                "Unable to read type overrides file",
+            );
+            expect(() => parseGenerate(["--type-overrides", path.join(tmpDir, "missing.json")])).toThrow(CliUsageError);
+        });
+
+        it("should throw for invalid JSON", () => {
+            expect(() => parseGenerate(["--type-overrides", writeOverrides("{ not json")])).toThrow(
+                "Invalid JSON in type overrides file",
+            );
+            expect(() => parseGenerate(["--type-overrides", writeOverrides("{ not json")])).toThrow(CliUsageError);
+        });
+
+        it("should throw when the JSON is not an object", () => {
+            expect(() => parseGenerate(["--type-overrides", writeOverrides("[]")])).toThrow(CliUsageError);
+            expect(() => parseGenerate(["--type-overrides", writeOverrides('"x"')])).toThrow(CliUsageError);
+        });
+
+        it("should throw for invalid type override shapes", () => {
+            expect(() => parseGenerate(["--type-overrides", writeOverrides('{ "CLOB": { "type": "" } }')])).toThrow(
+                "Invalid type overrides file",
+            );
+            expect(() => parseGenerate(["--type-overrides", writeOverrides('{ "CLOB": { "type": "" } }')])).toThrow(
+                CliUsageError,
+            );
+        });
+
+        it("should throw for an unknown override field", () => {
+            const file = writeOverrides('{ "CLOB": { "type": "Lob", "insert_type": "string | Lob" } }');
+
+            expect(() => parseGenerate(["--type-overrides", file])).toThrow(
+                'Type override for "CLOB" has an unknown field "insert_type"',
+            );
+            expect(() => parseGenerate(["--type-overrides", file])).toThrow(CliUsageError);
+        });
+
+        it("should throw for an unknown import field", () => {
+            const file = writeOverrides(
+                '{ "CLOB": { "type": "Lob", "imports": [{ "module": "oracledb", "name": "Lob", "as": "OracleLob" }] } }',
+            );
+
+            expect(() => parseGenerate(["--type-overrides", file])).toThrow(
+                'Type override import for "CLOB" has an unknown field "as"',
+            );
+            expect(() => parseGenerate(["--type-overrides", file])).toThrow(CliUsageError);
+        });
+
+        it("should report a type overrides error even when connection options are missing", () => {
+            expect(() => parseGenerate(["--type-overrides", writeOverrides('{ "CLOB": { "type": "" } }')], {})).toThrow(
+                "Invalid type overrides file",
+            );
+        });
+    });
+
     describe("thick mode", () => {
         it("should enable thick mode", () => {
             expect(parseGenerate(["--thick"])).toMatchObject({ thick: true, libDir: undefined });

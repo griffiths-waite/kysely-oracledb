@@ -449,6 +449,62 @@ describe("generate", () => {
         });
     });
 
+    describe("type overrides", () => {
+        it("should apply type overrides", async (context) => {
+            await sql`create table OVERRIDES (NAME clob, VALUE number)`.execute(context.db);
+
+            await generate(
+                createConfig(context, {
+                    introspectorOptions: { schemas: [context.testId], type: "tables", tables: ["OVERRIDES"] },
+                    typeOverrides: {
+                        CLOB: { type: "Lob", imports: [{ module: "oracledb", name: "Lob" }] },
+                        NUMBER: "string",
+                    },
+                }),
+            );
+
+            const content = fs.readFileSync(`${tmpDir}/types.ts`, "utf8");
+
+            expect(content).toMatchInlineSnapshot(`
+              "// This file was generated automatically. Please don't edit it manually!
+              // kysely-oracledb:14bf5cfa19a7621d
+
+              import type { Insertable, Selectable, Updateable } from "kysely";
+              import type { Lob } from "oracledb";
+
+              interface OverridesTable {
+                  NAME: Lob | null;
+                  VALUE: string | null;
+              }
+
+              export type Overrides = Selectable<OverridesTable>;
+              export type NewOverrides = Insertable<OverridesTable>;
+              export type OverridesUpdate = Updateable<OverridesTable>;
+
+              export interface DB {
+                  OVERRIDES: OverridesTable;
+              }
+              "
+            `);
+        });
+
+        it("should flag types as changed when only type overrides change", async (context) => {
+            await generate(createConfig(context, { pool: await context.createPool() }));
+
+            const changed = await generate(
+                createConfig(context, { pool: await context.createPool(), typeOverrides: { CLOB: "Uint8Array" } }),
+            );
+
+            expect(changed.changed).toBe(true);
+
+            const unchanged = await generate(
+                createConfig(context, { pool: await context.createPool(), typeOverrides: { CLOB: "Uint8Array" } }),
+            );
+
+            expect(unchanged.changed).toBe(false);
+        });
+    });
+
     describe("write", () => {
         it("should detect changes without writing files when disabled", async (context) => {
             const result = await generate(createConfig(context, { metadata: true, write: false }));

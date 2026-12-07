@@ -255,6 +255,314 @@ describe("generateTypes", () => {
         });
     });
 
+    describe("type overrides", () => {
+        it("should override a type with a string shorthand", () => {
+            const types = generateTypes(withColumns(column("COL", "JSON")), {
+                typeOverrides: { JSON: "Record<string, unknown>" },
+            });
+
+            expect(types).toContain("COL: Record<string, unknown>;");
+        });
+
+        it("should override a type with an object and import", () => {
+            const types = generateTypes(withColumns(column("COL", "CLOB")), {
+                typeOverrides: { CLOB: { type: "Lob", imports: [{ module: "oracledb", name: "Lob" }] } },
+            });
+
+            expect(types).toContain("COL: Lob;");
+            expect(types).toContain('import type { Lob } from "oracledb";');
+        });
+
+        it("should share an import line with other types from the same module", () => {
+            const types = generateTypes(
+                withColumns(column("COL", "CLOB"), column("INTERVAL", "INTERVAL YEAR(2) TO MONTH")),
+                {
+                    typeOverrides: { CLOB: { type: "Lob", imports: [{ module: "oracledb", name: "Lob" }] } },
+                },
+            );
+
+            expect(types).toContain("COL: Lob;");
+            expect(types).toContain("INTERVAL: IntervalYM;");
+            expect(types).toContain('import type { IntervalYM, Lob } from "oracledb";');
+        });
+
+        it("should normalise keys by stripping parameters and upper casing", () => {
+            const types = generateTypes(withColumns(column("A", "NUMBER"), column("B", "NUMBER(10,2)")), {
+                typeOverrides: { "number(10,2)": "bigint" },
+            });
+
+            expect(types).toContain("A: bigint;");
+            expect(types).toContain("B: bigint;");
+        });
+
+        it("should normalise keys with whitespace before the parameters and char or byte semantics", () => {
+            const types = generateTypes(
+                withColumns(
+                    column("A", "NUMBER(10,2)"),
+                    column("B", "VARCHAR2(255 CHAR)"),
+                    column("C", "RAW(10 BYTE)"),
+                ),
+                {
+                    typeOverrides: {
+                        "number (10,2)": "bigint",
+                        "varchar2(255 char)": "MyString",
+                        "raw(10 byte)": "Uint8Array",
+                    },
+                },
+            );
+
+            expect(types).toContain("A: bigint;");
+            expect(types).toContain("B: MyString;");
+            expect(types).toContain("C: Uint8Array;");
+        });
+
+        it("should apply nullability to the override", () => {
+            const types = generateTypes(withColumns(column("COL", "JSON", { isNullable: true })), {
+                typeOverrides: { JSON: "Record<string, unknown>" },
+            });
+
+            expect(types).toContain("COL: Record<string, unknown> | null;");
+        });
+
+        it("should wrap an auto incrementing override in Generated", () => {
+            const types = generateTypes(withColumns(column("COL", "JSON", { isAutoIncrementing: true })), {
+                typeOverrides: { JSON: "Record<string, unknown>" },
+            });
+
+            expect(types).toContain("COL: Generated<Record<string, unknown>>;");
+        });
+
+        it("should wrap a defaulted override in ColumnType", () => {
+            const types = generateTypes(withColumns(column("COL", "DATE", { hasDefaultValue: true })), {
+                typeOverrides: { DATE: "MyDate" },
+            });
+
+            expect(types).toContain("COL: ColumnType<MyDate, MyDate | undefined, MyDate>;");
+        });
+
+        it("should apply nullability to split select, insert and update types and merge imports", () => {
+            const types = generateTypes(withColumns(column("COL", "CLOB", { isNullable: true })), {
+                typeOverrides: {
+                    CLOB: {
+                        type: "Lob",
+                        insertType: "string | Lob",
+                        updateType: "string | Lob",
+                        imports: [{ module: "oracledb", name: "Lob" }],
+                    },
+                },
+            });
+
+            expect(types).toContain("COL: ColumnType<Lob | null, string | Lob | null, string | Lob | null>;");
+            expect(types).toContain(
+                'import type { ColumnType, Insertable, Selectable, Updateable } from "kysely";\nimport type { Lob } from "oracledb";',
+            );
+        });
+
+        it("should wrap different select, insert and update types in ColumnType", () => {
+            const types = generateTypes(withColumns(column("COL", "NUMBER")), {
+                typeOverrides: {
+                    NUMBER: { type: "Decimal", insertType: "Decimal | number", updateType: "Decimal | string" },
+                },
+            });
+
+            expect(types).toContain("COL: ColumnType<Decimal, Decimal | number, Decimal | string>;");
+        });
+
+        it("should default the update type to the type", () => {
+            const types = generateTypes(withColumns(column("COL", "NUMBER")), {
+                typeOverrides: { NUMBER: { type: "Decimal", insertType: "Decimal | number" } },
+            });
+
+            expect(types).toContain("COL: ColumnType<Decimal, Decimal | number, Decimal>;");
+        });
+
+        it("should add undefined to the insert type of a defaulted split override", () => {
+            const types = generateTypes(withColumns(column("COL", "NUMBER", { hasDefaultValue: true })), {
+                typeOverrides: {
+                    NUMBER: { type: "Decimal", insertType: "Decimal | number", updateType: "Decimal | string" },
+                },
+            });
+
+            expect(types).toContain("COL: ColumnType<Decimal, Decimal | number | undefined, Decimal | string>;");
+        });
+
+        it("should not wrap a split override on an identity column in Generated", () => {
+            const types = generateTypes(withColumns(column("COL", "NUMBER", { isAutoIncrementing: true })), {
+                typeOverrides: {
+                    NUMBER: { type: "Decimal", insertType: "Decimal | number", updateType: "Decimal | string" },
+                },
+            });
+
+            expect(types).toContain("COL: ColumnType<Decimal, Decimal | number | undefined, Decimal | string>;");
+            expect(types).not.toContain("Generated<");
+        });
+
+        it("should keep the plain wrapping when the split types match", () => {
+            const types = generateTypes(withColumns(column("COL", "NUMBER", { isAutoIncrementing: true })), {
+                typeOverrides: { NUMBER: { type: "Decimal", insertType: "Decimal", updateType: "Decimal" } },
+            });
+
+            expect(types).toContain("COL: Generated<Decimal>;");
+        });
+
+        it("should prefer an override over the interval mapping", () => {
+            const types = generateTypes(withColumns(column("COL", "INTERVAL YEAR(2) TO MONTH")), {
+                typeOverrides: { "INTERVAL YEAR TO MONTH": "MyInterval" },
+            });
+
+            expect(types).toContain("COL: MyInterval;");
+            expect(types).not.toContain('from "oracledb"');
+        });
+
+        it("should override a type that is not in the default mapping", () => {
+            const types = generateTypes(withColumns(column("COL", "MY_OBJECT_TYPE")), {
+                typeOverrides: { MY_OBJECT_TYPE: "MyObject" },
+            });
+
+            expect(types).toContain("COL: MyObject;");
+        });
+
+        it("should leave unrelated types unrecognised", () => {
+            const types = generateTypes(withColumns(column("COL", "constructor")), {
+                typeOverrides: { CLOB: "string" },
+            });
+
+            expect(types).toContain("COL: unknown;");
+        });
+
+        describe("import clashes", () => {
+            it("should reject a name imported from two different modules", () => {
+                expect(() =>
+                    generateTypes(withColumns(column("A", "CLOB"), column("B", "NCLOB")), {
+                        typeOverrides: {
+                            CLOB: { type: "Lob", imports: [{ module: "oracledb", name: "Lob" }] },
+                            NCLOB: { type: "Lob", imports: [{ module: "other", name: "Lob" }] },
+                        },
+                    }),
+                ).toThrow('Imported name "Lob" is declared in both "oracledb" and "other"');
+            });
+
+            it("should reject an override that clashes with a kysely import", () => {
+                expect(() =>
+                    generateTypes(withColumns(column("COL", "CLOB")), {
+                        typeOverrides: {
+                            CLOB: { type: "Lob", imports: [{ module: "oracledb", name: "Selectable" }] },
+                        },
+                    }),
+                ).toThrow('Imported name "Selectable" is declared in both "kysely" and "oracledb"');
+            });
+
+            it("should reject an import that clashes with a generated table type name", () => {
+                expect(() =>
+                    generateTypes(withColumns(column("COL", "CLOB")), {
+                        typeOverrides: {
+                            CLOB: { type: "Lob", imports: [{ module: "oracledb", name: "ItemsTable" }] },
+                        },
+                    }),
+                ).toThrow(
+                    'Imported name "ItemsTable" from "oracledb" clashes with a generated type name for table "ITEMS"',
+                );
+            });
+
+            it("should merge the same name from the same module into one import", () => {
+                const types = generateTypes(withColumns(column("A", "CLOB"), column("B", "NCLOB")), {
+                    typeOverrides: {
+                        CLOB: { type: "Lob", imports: [{ module: "oracledb", name: "Lob" }] },
+                        NCLOB: { type: "Lob", imports: [{ module: "oracledb", name: "Lob" }] },
+                    },
+                });
+
+                expect(types.match(/^import type \{ Lob \} from "oracledb";$/gm)).toHaveLength(1);
+            });
+        });
+
+        describe("validation", () => {
+            it("should reject an empty type", () => {
+                expect(() =>
+                    generateTypes(withColumns(column("COL", "CLOB")), {
+                        typeOverrides: { CLOB: { type: "  " } },
+                    }),
+                ).toThrow(/CLOB/);
+            });
+
+            it("should reject ColumnType in the type", () => {
+                expect(() =>
+                    generateTypes(withColumns(column("COL", "CLOB")), {
+                        typeOverrides: { CLOB: { type: "ColumnType<Lob, string, string>" } },
+                    }),
+                ).toThrow(/must not use ColumnType or Generated/);
+            });
+
+            it("should reject Generated in a string shorthand", () => {
+                expect(() =>
+                    generateTypes(withColumns(column("COL", "NUMBER")), {
+                        typeOverrides: { NUMBER: "Generated<number>" },
+                    }),
+                ).toThrow(/must not use ColumnType or Generated/);
+            });
+
+            it("should reject ColumnType in an insert type", () => {
+                expect(() =>
+                    generateTypes(withColumns(column("COL", "CLOB")), {
+                        typeOverrides: { CLOB: { type: "Lob", insertType: "ColumnType<Lob, string, string>" } },
+                    }),
+                ).toThrow(/must not use ColumnType or Generated/);
+            });
+
+            it("should reject an empty insert type", () => {
+                expect(() =>
+                    generateTypes(withColumns(column("COL", "CLOB")), {
+                        typeOverrides: { CLOB: { type: "Lob", insertType: "  " } },
+                    }),
+                ).toThrow(/CLOB/);
+            });
+
+            it("should reject an invalid import name", () => {
+                expect(() =>
+                    generateTypes(withColumns(column("COL", "CLOB")), {
+                        typeOverrides: { CLOB: { type: "Lob", imports: [{ module: "oracledb", name: "not valid" }] } },
+                    }),
+                ).toThrow(/CLOB/);
+            });
+
+            it("should reject a newline in a type or split type", () => {
+                expect(() =>
+                    generateTypes(withColumns(column("COL", "CLOB")), {
+                        typeOverrides: { CLOB: "Lob\nstring" },
+                    }),
+                ).toThrow('Type override for "CLOB" must have a single-line type');
+
+                expect(() =>
+                    generateTypes(withColumns(column("COL", "CLOB")), {
+                        typeOverrides: { CLOB: { type: "Lob", insertType: "Lob\r\nstring" } },
+                    }),
+                ).toThrow('Type override for "CLOB" must have a single-line insertType');
+            });
+
+            it("should reject duplicate keys after normalisation", () => {
+                expect(() =>
+                    generateTypes(withColumns(column("COL", "CLOB")), {
+                        typeOverrides: { CLOB: "string", clob: "string" },
+                    }),
+                ).toThrow(/CLOB/);
+            });
+        });
+
+        describe("fingerprint", () => {
+            const tables = [table("ITEMS", [column("ID", "NUMBER")])];
+
+            it("should return a different fingerprint with overrides", () => {
+                expect(readFingerprint(generateTypes(tables, { typeOverrides: { NUMBER: "bigint" } }))).not.toBe(
+                    readFingerprint(generateTypes(tables)),
+                );
+            });
+
+            it("should return the same output for empty and omitted overrides", () => {
+                expect(generateTypes(tables, { typeOverrides: {} })).toBe(generateTypes(tables));
+            });
+        });
+    });
+
     it("should generate a complete types file", () => {
         const types = generateTypes([
             table("ITEMS", [

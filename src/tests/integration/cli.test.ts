@@ -49,6 +49,27 @@ describe("cli", () => {
         expect(fs.readFileSync(`${tmpDir}/types.ts`, "utf8")).toContain("createdAt: ColumnType<Date");
     });
 
+    it("should apply type overrides from a file", async (context) => {
+        const overridesFile = `${tmpDir}/overrides.json`;
+        const typeOverrides = {
+            NUMBER: { type: "Decimal", imports: [{ module: "decimal.js", name: "Decimal" }] },
+        };
+
+        fs.writeFileSync(overridesFile, JSON.stringify(typeOverrides));
+
+        expect(await run(context, ["--type-overrides", overridesFile])).toBe(EXIT_SUCCESS);
+
+        const { types } = await generate({
+            pool: await context.createPool(),
+            introspectorOptions: { schemas: [context.testId], type: "tables" },
+            typeOverrides,
+            write: false,
+        });
+
+        expect(fs.readFileSync(`${tmpDir}/types.ts`, "utf8")).toEqual(types);
+        expect(types).toContain("Decimal");
+    });
+
     it("should write a metadata file", async (context) => {
         expect(await run(context, ["--metadata-out", `${tmpDir}/tables.json`])).toBe(EXIT_SUCCESS);
 
@@ -103,6 +124,14 @@ describe("cli", () => {
 
         it("should return an error code for usage errors", async () => {
             expect(await runCli(["generate", "--type", "invalid"], {}, { version: "0.0.0" })).toBe(EXIT_ERROR);
+        });
+
+        it("should return an error code for invalid type overrides", async (context) => {
+            const overridesFile = `${tmpDir}/invalid-overrides.json`;
+
+            fs.writeFileSync(overridesFile, '{ "CLOB": { "type": "" } }');
+
+            expect(await run(context, ["--type-overrides", overridesFile])).toBe(EXIT_ERROR);
         });
     });
 });

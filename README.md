@@ -207,6 +207,8 @@ oracledb.fetchAsString = [oracledb.CLOB, oracledb.NCLOB];
 oracledb.fetchAsBuffer = [oracledb.BLOB];
 ```
 
+To generate different types, for example `Lob` for LOB columns, use [`typeOverrides`](#typeoverrides).
+
 ### Change Detection
 
 The generated types file contains a unique fingerprint `kysely-oracledb:<fingerprint>`. Subsequent type generation runs compare fingerprints to determine if there are any changes.
@@ -252,6 +254,7 @@ Use `--env-file` to load the environment variables from a file. Variables alread
 | `--camel-case`                           |                         | Use camelCase for generated types.                                           |
 | `--underscore-before-digits`             |                         | `CamelCasePlugin` option used to detect [unsafe columns](#camelcaseoptions). |
 | `--underscore-between-uppercase-letters` |                         | `CamelCasePlugin` option used to detect [unsafe columns](#camelcaseoptions). |
+| `--type-overrides`                       |                         | JSON file with [type overrides](#typeoverrides).                             |
 | `--check`                                |                         | Check if the generated files are out of date without writing them.           |
 | `--quiet`                                |                         | Only output warnings and errors.                                             |
 
@@ -290,6 +293,38 @@ await generate({
 ```
 
 See [`CamelCaseOverridesPlugin`](#camelcaseoverridesplugin) for handling unsafe columns at runtime.
+
+### `typeOverrides`
+
+Override the TypeScript type generated for an Oracle column type. Keys are case-insensitive Oracle type names without length, precision or scale, such as `CLOB`, `NUMBER` or `TIMESTAMP WITH TIME ZONE`, and can include types the default mapping doesn't cover. A string is shorthand for a type with no imports:
+
+```typescript
+await generate({
+    pool,
+    typeOverrides: {
+        CLOB: {
+            type: "Lob",
+            insertType: "string | Lob",
+            updateType: "string | Lob",
+            imports: [{ module: "oracledb", name: "Lob" }],
+        },
+        NUMBER: { type: "Decimal", imports: [{ module: "decimal.js", name: "Decimal" }] },
+        JSON: "Record<string, unknown>",
+    },
+});
+```
+
+`insertType` and `updateType` default to `type`. The generator adds the `| null`, `Generated<>` and `ColumnType<>` wrapping, so overrides must not include it, and function or conditional types need parentheses, e.g. `"((x: string) => void)"`. Imported names must not clash with other imports or generated type names.
+
+The types have to match the driver configuration. For example, if `oracledb.fetchAsString` and `oracledb.fetchAsBuffer` don't include LOBs, override `CLOB`, `NCLOB` and `BLOB` to `Lob`. `returning` only reads the global `fetchAsString` and `fetchAsBuffer` settings, not per-query `fetchInfo`.
+
+From the command line, pass a JSON file with the same shape:
+
+```sh
+npx kysely-oracledb generate --type-overrides type-overrides.json
+```
+
+Default: `{}`.
 
 ### `metadata`
 
