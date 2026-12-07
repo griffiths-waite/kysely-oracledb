@@ -1,6 +1,7 @@
 import fs from "fs";
 import { parseArgs, parseEnv } from "util";
 import { GeneratorConfig } from "../generator/generate.js";
+import { normaliseTypeOverrides, TypeOverrides } from "../generator/type-mapping.js";
 
 export const HELP_TEXT = `Usage: kysely-oracledb <command> [options]
 
@@ -27,6 +28,7 @@ Output options:
   --camel-case                              Use camelCase for generated types
   --underscore-before-digits                CamelCasePlugin option used to detect unsafe columns
   --underscore-between-uppercase-letters    CamelCasePlugin option used to detect unsafe columns
+  --type-overrides <path>                   JSON file with TypeScript type overrides by Oracle type
 
 Other options:
   --check                                   Exit with code 1 if generated files are out of date, without writing
@@ -78,6 +80,7 @@ const options = {
     "camel-case": { type: "boolean" },
     "underscore-before-digits": { type: "boolean" },
     "underscore-between-uppercase-letters": { type: "boolean" },
+    "type-overrides": { type: "string" },
     check: { type: "boolean" },
     quiet: { type: "boolean" },
     help: { type: "boolean", short: "h" },
@@ -113,6 +116,40 @@ const loadEnv = (env: Env, envFile: string | undefined): Env => {
     }
 
     return { ...parseEnv(content), ...env };
+};
+
+const loadTypeOverrides = (filePath: string | undefined): TypeOverrides | undefined => {
+    if (!filePath) {
+        return undefined;
+    }
+
+    let content: string;
+
+    try {
+        content = fs.readFileSync(filePath, "utf8");
+    } catch {
+        throw new CliUsageError(`Unable to read type overrides file: ${filePath}`);
+    }
+
+    let parsed: TypeOverrides;
+
+    try {
+        parsed = JSON.parse(content) as TypeOverrides;
+    } catch {
+        throw new CliUsageError(`Invalid JSON in type overrides file: ${filePath}`);
+    }
+
+    try {
+        normaliseTypeOverrides(parsed);
+    } catch (error) {
+        if (error instanceof TypeError) {
+            throw new CliUsageError(`Invalid type overrides file ${filePath}: ${error.message}`);
+        }
+
+        throw error;
+    }
+
+    return parsed;
 };
 
 const resolveConnection = (
@@ -173,6 +210,7 @@ export const parseCliArgs = (argv: string[], env: Env): CliCommand => {
         throw new CliUsageError(`Unexpected argument "${rest[0]}"`);
     }
 
+    const typeOverrides = loadTypeOverrides(values["type-overrides"]);
     const connection = resolveConnection(values, loadEnv(env, values["env-file"]));
 
     const type = resolveType(values.type);
@@ -202,6 +240,7 @@ export const parseCliArgs = (argv: string[], env: Env): CliCommand => {
             metadata: Boolean(values.metadata || values["metadata-out"]),
             ...(values.out ? { filePath: values.out } : {}),
             ...(values["metadata-out"] ? { metadataFilePath: values["metadata-out"] } : {}),
+            ...(typeOverrides ? { typeOverrides } : {}),
         },
     };
 };

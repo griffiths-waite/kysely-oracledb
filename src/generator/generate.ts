@@ -7,6 +7,9 @@ import { isIntervalSupported } from "../features.js";
 import { isConversionSafe } from "./camel-case.js";
 import { toFieldName } from "./naming.js";
 import { readFingerprint, renderTypes } from "./render.js";
+import { normaliseTypeOverrides, TypeOverrides } from "./type-mapping.js";
+
+export type { TypeImport, TypeOverride, TypeOverrides } from "./type-mapping.js";
 
 export interface GenerateTypesOptions {
     /**
@@ -15,6 +18,28 @@ export interface GenerateTypesOptions {
      * @default false
      */
     camelCase?: boolean;
+    /**
+     * Override the TypeScript type generated for an Oracle column type.
+     *
+     * @example
+     * ```ts
+     * await generate({
+     *     pool,
+     *     typeOverrides: {
+     *         CLOB: {
+     *             type: "Lob",
+     *             insertType: "string | Lob",
+     *             updateType: "string | Lob",
+     *             imports: [{ module: "oracledb", name: "Lob" }],
+     *         },
+     *         JSON: "Record<string, unknown>",
+     *     },
+     * });
+     * ```
+     *
+     * @default {}
+     */
+    typeOverrides?: TypeOverrides;
 }
 
 export interface GeneratorLogger {
@@ -122,6 +147,7 @@ export const generateTypes = (tables: TableMetadata[], options: GenerateTypesOpt
     renderTypes(tables, {
         camelCase: options.camelCase ?? false,
         intervalSupport: isIntervalSupported(),
+        typeOverrides: normaliseTypeOverrides(options.typeOverrides),
     });
 
 /**
