@@ -1,9 +1,10 @@
-import { CamelCasePlugin, Kysely, sql } from "kysely";
+import { CamelCasePlugin, ColumnType, Kysely, sql } from "kysely";
 import oracledb from "oracledb";
 import { describe, expect, it } from "vitest";
 import { OracleDialect } from "../../dialect/dialect";
 import { withReturning } from "../../plugins/with-returning";
 import { DB as CamelCaseDB } from "./fixtures/types-camel-case";
+import { DB } from "./fixtures/types-snake-case";
 
 describe("returning", () => {
     it("should return columns from an insert", async (context) => {
@@ -49,21 +50,29 @@ describe("returning", () => {
     });
 
     it("should return clob columns as lobs when not fetched as strings", async (context) => {
+        type LobDB = Omit<DB, "ITEMS"> & {
+            ITEMS: Omit<DB["ITEMS"], "NOTES"> & {
+                NOTES: ColumnType<oracledb.Lob, string | oracledb.Lob, string | oracledb.Lob> | null;
+            };
+        };
+
+        const db = new Kysely<LobDB>({
+            dialect: new OracleDialect({ pool: context.getPool(), executeOptions: { autoCommit: true } }),
+        });
+
         const fetchAsString = oracledb.fetchAsString;
         oracledb.fetchAsString = [];
 
         try {
-            const item = await context.db
+            const item = await db
                 .insertInto("ITEMS")
                 .values({ NAME: "Item1", NOTES: "Notes" })
                 .returning(["NOTES"])
                 .$call(withReturning({ NOTES: oracledb.CLOB }))
                 .executeTakeFirstOrThrow();
 
-            const lob = item.NOTES as unknown as oracledb.Lob;
-
-            expect(lob).toBeInstanceOf(oracledb.Lob);
-            expect(await lob.getData()).toBe("Notes");
+            expect(item.NOTES).toBeInstanceOf(oracledb.Lob);
+            expect(await item.NOTES?.getData()).toBe("Notes");
         } finally {
             oracledb.fetchAsString = fetchAsString;
         }
