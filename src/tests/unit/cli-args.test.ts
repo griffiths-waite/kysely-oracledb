@@ -201,6 +201,26 @@ describe("parseCliArgs", () => {
             );
         });
 
+        it("should throw for an unknown override field", () => {
+            const file = writeOverrides('{ "CLOB": { "type": "Lob", "insert_type": "string | Lob" } }');
+
+            expect(() => parseGenerate(["--type-overrides", file])).toThrow(
+                'Type override for "CLOB" has an unknown field "insert_type"',
+            );
+            expect(() => parseGenerate(["--type-overrides", file])).toThrow(CliUsageError);
+        });
+
+        it("should throw for an unknown import field", () => {
+            const file = writeOverrides(
+                '{ "CLOB": { "type": "Lob", "imports": [{ "module": "oracledb", "name": "Lob", "as": "OracleLob" }] } }',
+            );
+
+            expect(() => parseGenerate(["--type-overrides", file])).toThrow(
+                'Type override import for "CLOB" has an unknown field "as"',
+            );
+            expect(() => parseGenerate(["--type-overrides", file])).toThrow(CliUsageError);
+        });
+
         it("should report a type overrides error even when connection options are missing", () => {
             expect(() => parseGenerate(["--type-overrides", writeOverrides('{ "CLOB": { "type": "" } }')], {})).toThrow(
                 "Invalid type overrides file",
